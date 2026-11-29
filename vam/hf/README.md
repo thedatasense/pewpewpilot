@@ -16,12 +16,6 @@ tags:
 base_model: depth-anything/Depth-Anything-V2-Small-hf
 datasets:
   - l1997i/DurLAR
-extra_gated_prompt: >-
-  The planning heads were trained on the DurLAR dataset, which may be used only
-  for non-commercial research and educational purposes. By downloading, you
-  agree to use this model under the same terms.
-extra_gated_fields:
-  I will use this model only for non-commercial research or education: checkbox
 ---
 
 # PewPew Pilot · camera + LiDAR vision-action planner

@@ -3,8 +3,8 @@
 
 Stages the exported ONNX graphs, PyTorch heads, metadata, model card, licences
 and reference code into ``models/hf_stage/``, then uploads that folder. The repo
-is created PRIVATE unless ``--public`` is passed; access is gated behind the
-non-commercial terms in the model card either way.
+is created PRIVATE unless ``--public`` is passed. The model card licenses the
+model CC BY-NC 4.0 (non-commercial).
 
     hf auth login                                   # once
     python3 -m vam.upload_hf --repo <user>/pewpew-pilot --dry-run   # stage + list only

@@ -167,7 +167,7 @@ Full numbers: `models/vam/metrics.json` and `models/vam/metrics_meanflow.json` a
 
 ### Pretrained model
 
-The trained model is published on Hugging Face at [`binesh/pewpew-pilot`](https://huggingface.co/binesh/pewpew-pilot), gated for non-commercial use. It includes the ONNX backbone, all regression and MeanFlow heads, PyTorch weights, `pewpew_vam.json`, and the reference Python code. To use it, put its ONNX files and `pewpew_vam.json` in `models/`, run `python3 -m vam.odometry` for your drives (the planner needs the ego speed), and start the server.
+The trained model is published on Hugging Face at [`binesh/pewpew-pilot`](https://huggingface.co/binesh/pewpew-pilot) under CC BY-NC 4.0 (non-commercial use only). It includes the ONNX backbone, all regression and MeanFlow heads, PyTorch weights, `pewpew_vam.json`, and the reference Python code. To use it, put its ONNX files and `pewpew_vam.json` in `models/`, run `python3 -m vam.odometry` for your drives (the planner needs the ego speed), and start the server.
 
 ## Train it yourself
 
