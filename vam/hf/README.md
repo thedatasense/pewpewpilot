@@ -33,6 +33,11 @@ and yaw rate plus a navigation command (turn left, follow the lane, turn right),
 predicts where the car will be at 0.5, 1.0, … 3.0 s. A pure-pursuit controller can turn
 that path into a steering angle and a target speed.
 
+<p align="center">
+  <img src="source/docs/pewpew-meanflow.gif" alt="PewPew Pilot driving an unseen DurLAR drive: forward camera with projected LiDAR, the predicted 3-second path with time ticks, the driver's actual path, and the Pilot card with steering, target speed and action" width="680">
+</p>
+<p align="center"><sub><a href="source/docs/pewpew-meanflow.mp4">Full video (MP4)</a> · Full project source, including the Rust server and WebGL cockpit, is in <code>source/</code> and on <a href="https://github.com/thedatasense/pewpewpilot">GitHub</a>.</sub></p>
+
 > **Research demo, not a driving system.** It was evaluated open-loop on recorded drives
 > only: its plans never controlled a vehicle. Do not use it to control a real vehicle.
 
