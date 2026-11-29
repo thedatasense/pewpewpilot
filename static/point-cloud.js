@@ -183,6 +183,77 @@ function egoAndPathMeshes() {
   };
 }
 
+// Smooth Catmull-Rom path from the ego origin through planner waypoints,
+// resampled every `step` metres. Returns [[x, y], ...] in the LiDAR frame.
+export function densePath(waypoints, step = 0.5) {
+  if (!waypoints?.length) return [];
+  const pts = [[0, 0], ...waypoints];
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const n = Math.max(1, Math.ceil(segLen / step));
+    for (let s = 0; s < n; s++) {
+      const t = s / n, t2 = t * t, t3 = t2 * t;
+      out.push([0, 1].map((d) => 0.5 * (
+        2 * p1[d] + (-p0[d] + p2[d]) * t
+        + (2 * p0[d] - 5 * p1[d] + 4 * p2[d] - p3[d]) * t2
+        + (-p0[d] + 3 * p1[d] - 3 * p2[d] + p3[d]) * t3
+      )));
+    }
+  }
+  out.push(pts[pts.length - 1].slice());
+  return out;
+}
+
+export function pathNormals(path) {
+  return path.map((_, i) => {
+    const a = path[Math.max(0, i - 1)];
+    const b = path[Math.min(path.length - 1, i + 1)];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+  });
+}
+
+function pushRibbon(verts, path, halfWidth, z, rgb, alpha0, fadePow = 1.2) {
+  if (path.length < 2) return;
+  const normals = pathNormals(path);
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+  }
+  const total = cum[cum.length - 1] || 1;
+  for (let i = 0; i < path.length - 1; i++) {
+    const quads = [i, i + 1].map((k) => {
+      const [x, y] = path[k];
+      const [nx, ny] = normals[k];
+      const a = alpha0 * Math.pow(Math.max(0, 1 - cum[k] / total), fadePow) + 0.06 * alpha0;
+      return { l: [x + nx * halfWidth, y + ny * halfWidth, z], r: [x - nx * halfWidth, y - ny * halfWidth, z], c: [...rgb, a] };
+    });
+    const [q0, q1] = quads;
+    verts.push(
+      ...q0.l, ...q0.c, ...q1.l, ...q1.c, ...q1.r, ...q1.c,
+      ...q0.l, ...q0.c, ...q1.r, ...q1.c, ...q0.r, ...q0.c,
+    );
+  }
+}
+
+// Planner overlay for the 3D scene: predicted path ribbon, the recorded
+// driver path, and faint alternatives for the other navigation commands.
+function buildPlanMesh(plan) {
+  if (!plan?.path?.length) return new Float32Array(0);
+  const verts = [];
+  for (const alt of plan.alts || []) pushRibbon(verts, alt, 0.09, ground + 0.03, [0.85, 0.90, 1.0], 0.30, 0.6);
+  for (const fan of plan.fan || []) pushRibbon(verts, fan, 0.07, ground + 0.032, [0.85, 0.70, 1.0], 0.55, 0.5);
+  if (plan.gt?.length) pushRibbon(verts, plan.gt, 0.11, ground + 0.04, [0.98, 0.75, 0.14], 0.85, 0.5);
+  pushRibbon(verts, plan.path, 0.62, ground + 0.025, [0.18, 0.58, 1.0], 0.70);
+  pushRibbon(verts, plan.path, 0.10, ground + 0.035, [0.75, 0.93, 1.0], 0.85, 0.8);
+  return new Float32Array(verts);
+}
+
 const backdropVertex = `
   attribute vec2 pos;
   varying vec2 ndc;
@@ -446,6 +517,8 @@ export function createPointRenderer(canvas) {
   let roadCount = 0;
   const objBuf = gl.createBuffer();
   let objCount = 0;
+  const planBuf = gl.createBuffer();
+  let planCount = 0;
 
   const denseProg = makeProgram(gl, denseVertex, denseFragment);
   const denseUniform = Object.fromEntries(
@@ -507,6 +580,12 @@ export function createPointRenderer(canvas) {
         objCount = 0;
       }
     },
+    uploadPlan(plan) {
+      const verts = buildPlanMesh(plan);
+      gl.bindBuffer(gl.ARRAY_BUFFER, planBuf);
+      if (verts.length) gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+      planCount = verts.length / 7;
+    },
     draw(view, settings, ratio) {
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -525,7 +604,7 @@ export function createPointRenderer(canvas) {
 
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
-      if (settings.fsdRoad && roadCount > 0) {
+      if (settings.aiRoad && roadCount > 0) {
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1.0, 1.0);
         gl.useProgram(meshProg);
@@ -559,6 +638,7 @@ export function createPointRenderer(canvas) {
       gl.uniform1i(uniform.lines, 1);
       for (const guide of guides) {
         if (!settings[guide.name]) continue;
+        if (guide.name === 'vehicle' && planCount > 0) continue;
         gl.bindBuffer(gl.ARRAY_BUFFER, guide.buffer);
         gl.vertexAttribPointer(point, 3, gl.FLOAT, false, 24, 0);
         gl.vertexAttribPointer(lineColor, 3, gl.FLOAT, false, 24, 12);
@@ -571,7 +651,7 @@ export function createPointRenderer(canvas) {
       gl.drawArrays(gl.POINTS, 0, count);
       gl.disableVertexAttribArray(point);
 
-      if (settings.fsdDepthFill && denseCount > 0) {
+      if (settings.aiDepthFill && denseCount > 0) {
         gl.useProgram(denseProg);
         for (const key of ['eye', 'right', 'up', 'forward']) gl.uniform3fv(denseUniform[key], view[key]);
         gl.uniform2f(denseUniform.scale, view.scaleX, view.scaleY);
@@ -587,7 +667,7 @@ export function createPointRenderer(canvas) {
         gl.disableVertexAttribArray(denseRgbAttr);
       }
 
-      if ((settings.fsdObjects && objCount > 0) || settings.vehicle) {
+      if ((settings.aiObjects && objCount > 0) || settings.vehicle) {
         gl.useProgram(meshProg);
         for (const key of ['eye', 'right', 'up', 'forward']) gl.uniform3fv(meshUniform[key], view[key]);
         gl.uniform2f(meshUniform.scale, view.scaleX, view.scaleY);
@@ -595,7 +675,7 @@ export function createPointRenderer(canvas) {
         gl.enableVertexAttribArray(meshPosAttr);
         gl.enableVertexAttribArray(meshColorAttr);
 
-        if (settings.fsdObjects && objCount > 0) {
+        if (settings.aiObjects && objCount > 0) {
           gl.bindBuffer(gl.ARRAY_BUFFER, objBuf);
           gl.vertexAttribPointer(meshPosAttr, 3, gl.FLOAT, false, 28, 0);
           gl.vertexAttribPointer(meshColorAttr, 4, gl.FLOAT, false, 28, 12);
@@ -608,7 +688,14 @@ export function createPointRenderer(canvas) {
           gl.vertexAttribPointer(meshColorAttr, 4, gl.FLOAT, false, 28, 12);
           gl.drawArrays(gl.TRIANGLES, 0, egoMesh.carCount);
           gl.depthMask(false);
-          gl.drawArrays(gl.TRIANGLES, egoMesh.carCount, egoMesh.totalCount - egoMesh.carCount);
+          if (planCount > 0) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, planBuf);
+            gl.vertexAttribPointer(meshPosAttr, 3, gl.FLOAT, false, 28, 0);
+            gl.vertexAttribPointer(meshColorAttr, 4, gl.FLOAT, false, 28, 12);
+            gl.drawArrays(gl.TRIANGLES, 0, planCount);
+          } else {
+            gl.drawArrays(gl.TRIANGLES, egoMesh.carCount, egoMesh.totalCount - egoMesh.carCount);
+          }
           gl.depthMask(true);
         }
         gl.disableVertexAttribArray(meshPosAttr);
@@ -625,6 +712,7 @@ function createCanvasRenderer(canvas) {
   return {
     upload(values) { points = values; },
     uploadPerception() {},
+    uploadPlan() {},
     draw(view, settings, ratio) {
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.fillStyle = '#070b12';

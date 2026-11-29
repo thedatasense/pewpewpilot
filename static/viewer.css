@@ -424,7 +424,7 @@ html {
     grid-template-rows: auto 1fr auto;
     grid-template-areas:
       "drive status map"
-      ". . ."
+      ". . pilot"
       "media . trip";
     gap: 12px;
     align-items: start;
@@ -720,6 +720,225 @@ html {
     padding: 1.5px 5px;
     border-radius: 4px;
     pointer-events: none;
+  }
+
+  /* Right-Rail PewPew Pilot (vision-action planner) */
+  .hud-pilot {
+    grid-area: pilot;
+    width: 196px;
+    padding: 9px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pilot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .pilot-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 700 9.5px var(--mono);
+    letter-spacing: 0.07em;
+    color: #c7d2fe;
+  }
+
+  .pilot-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.45);
+    transition: background-color 160ms ease-out, box-shadow 160ms ease-out;
+  }
+
+  .hud-pilot .pilot-dot {
+    background: #818cf8;
+    box-shadow: 0 0 8px #818cf8;
+  }
+
+  .pilot-badge {
+    font: 700 8.5px var(--mono);
+    letter-spacing: 0.05em;
+    color: #a7f3d0;
+    background: rgba(6, 95, 70, 0.34);
+    border: 1px solid rgba(52, 211, 153, 0.42);
+    border-radius: 999px;
+    padding: 1.5px 6px;
+    white-space: nowrap;
+  }
+
+  .pilot-badge[data-seen="true"] {
+    color: #fde68a;
+    background: rgba(120, 53, 15, 0.36);
+    border-color: rgba(251, 191, 36, 0.42);
+  }
+
+  .pilot-main {
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 9px;
+    row-gap: 5px;
+    align-items: center;
+  }
+
+  .pilot-wheel {
+    grid-row: span 2;
+    width: 44px;
+    height: 44px;
+    transition: transform 140ms ease-out;
+  }
+
+  .wheel-rim {
+    fill: none;
+    stroke: #cbd5e1;
+    stroke-width: 3;
+  }
+
+  .wheel-hub {
+    fill: rgba(129, 140, 248, 0.55);
+    stroke: #c7d2fe;
+    stroke-width: 1.2;
+  }
+
+  .wheel-spoke {
+    stroke: #cbd5e1;
+    stroke-width: 2.6;
+    stroke-linecap: round;
+  }
+
+  .wheel-mark {
+    stroke: #818cf8;
+    stroke-width: 3;
+    stroke-linecap: round;
+  }
+
+  .pilot-readout {
+    display: flex;
+    gap: 12px;
+  }
+
+  .pilot-readout div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .pilot-readout dt {
+    font: 600 8.5px var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .pilot-readout dd {
+    font: 650 15px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .pilot-action {
+    width: fit-content;
+    font: 700 9px var(--mono);
+    letter-spacing: 0.08em;
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: var(--muted);
+    background: rgba(30, 41, 59, 0.7);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .pilot-action[data-action="accelerate"] { color: #a7f3d0; background: rgba(6, 95, 70, 0.4); border-color: rgba(52, 211, 153, 0.5); }
+  .pilot-action[data-action="cruise"] { color: #bae6fd; background: rgba(14, 116, 144, 0.32); border-color: rgba(56, 189, 248, 0.45); }
+  .pilot-action[data-action="brake"] { color: #fecaca; background: rgba(127, 29, 29, 0.48); border-color: rgba(248, 113, 113, 0.55); }
+  .pilot-action[data-action="hold"] { color: #fde68a; background: rgba(120, 53, 15, 0.4); border-color: rgba(251, 191, 36, 0.5); }
+
+  .pilot-cmds {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr 1fr 1fr;
+    gap: 4px;
+  }
+
+  .pilot-cmds button {
+    min-height: 26px;
+    padding: 2px 4px;
+    font: 650 11px var(--mono);
+    border-radius: 7px;
+    position: relative;
+  }
+
+  .pilot-cmds button[aria-pressed="true"] {
+    background: rgba(79, 70, 229, 0.38);
+    border-color: rgba(129, 140, 248, 0.75);
+    color: #e0e7ff;
+  }
+
+  /* Dot marks the turn the recorded route intends right now */
+  .pilot-cmds button[data-route="true"]::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 6px var(--amber);
+  }
+
+  .pilot-heads {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+
+  .pilot-heads button {
+    min-height: 22px;
+    padding: 1px 4px;
+    font: 650 10px var(--mono);
+    letter-spacing: 0.02em;
+    border-radius: 6px;
+  }
+
+  .pilot-heads button[aria-pressed="true"] {
+    background: rgba(147, 51, 234, 0.32);
+    border-color: rgba(192, 132, 252, 0.72);
+    color: #f3e8ff;
+  }
+
+  .pilot-foot {
+    font: 10px/1.35 var(--mono);
+    color: var(--muted);
+  }
+
+  .pilot-foot b {
+    color: #fde68a;
+    font-weight: 600;
+  }
+
+  #pilot-toggle[aria-pressed="true"] {
+    background: rgba(67, 56, 202, 0.30);
+    border-color: rgba(129, 140, 248, 0.65);
+    color: #e0e7ff;
+  }
+
+  #pilot-toggle[aria-pressed="true"] .pilot-dot {
+    background: #818cf8;
+    box-shadow: 0 0 8px #818cf8;
+  }
+
+  .pilot-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
   }
 
   /* Bottom-Left Floating PIP & Transport Deck */
@@ -1227,14 +1446,14 @@ html {
     flex: 0 0 auto;
   }
 
-  .fsd-btn {
+  .ai-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     font-weight: 600;
   }
 
-  .fsd-dot {
+  .ai-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -1242,13 +1461,13 @@ html {
     transition: background-color 160ms ease-out, box-shadow 160ms ease-out;
   }
 
-  #fsd-toggle[aria-pressed="true"] {
+  #ai-toggle[aria-pressed="true"] {
     background: rgba(14, 116, 144, 0.30);
     border-color: rgba(56, 189, 248, 0.65);
     color: #e0f2fe;
   }
 
-  #fsd-toggle[aria-pressed="true"] .fsd-dot {
+  #ai-toggle[aria-pressed="true"] .ai-dot {
     background: #38bdf8;
     box-shadow: 0 0 8px #38bdf8;
   }
@@ -1500,14 +1719,20 @@ html {
 @media (max-width: 900px) {
   .hud {
     grid-template-columns: 1fr auto;
-    grid-template-rows: auto 1fr auto auto;
+    grid-template-rows: auto auto 1fr auto auto;
     grid-template-areas:
       "drive map"
+      ". pilot"
       "status status"
       "trip trip"
       "media media";
     padding: 10px 12px;
     gap: 8px;
+  }
+
+  .hud-pilot {
+    width: 162px;
+    padding: 8px 9px;
   }
 
   .hud-drive {
@@ -1587,7 +1812,10 @@ html {
   .play,
   .segments button[aria-pressed="true"],
   #loop[aria-pressed="true"],
-  #fsd-toggle[aria-pressed="true"] {
+  #ai-toggle[aria-pressed="true"],
+  #pilot-toggle[aria-pressed="true"],
+  .pilot-cmds button[aria-pressed="true"],
+  .pilot-heads button[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;

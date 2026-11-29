@@ -1,5 +1,6 @@
 mod loader;
 mod perception;
+mod planner;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -25,6 +26,7 @@ use crate::perception::{
     device_name, init_engine_in_background, perception_cache_dir, read_cached_perception_json,
     run_frame_perception_json,
 };
+use crate::planner::{init_planner_in_background, planner_status, run_plan_json, trajectory};
 
 const DEFAULT_HF_REPO_ID: &str = "l1997i/DurLAR_S";
 
@@ -144,6 +146,7 @@ async fn main() {
 
     if !read_only {
         init_engine_in_background(models_dir.clone());
+        init_planner_in_background(models_dir.clone());
     }
 
     let initial_sequences = scan_for_sequences(&data_dir);
@@ -183,7 +186,13 @@ async fn main() {
         .route(
             "/api/sequence/{seq_id}/perception/status",
             get(get_perception_status),
-        );
+        )
+        .route(
+            "/api/sequence/{seq_id}/frame/{frame_id}/plan",
+            get(get_frame_plan),
+        )
+        .route("/api/sequence/{seq_id}/trajectory", get(get_trajectory))
+        .route("/api/planner/status", get(get_planner_status));
 
     if !read_only {
         router = router
@@ -387,6 +396,57 @@ async fn get_frame_perception(
             .into_response()),
         Err(err) => Err(api_error(StatusCode::SERVICE_UNAVAILABLE, err)),
     }
+}
+
+async fn get_frame_plan(
+    State(state): State<AppState>,
+    AxumPath((seq_id, frame_id)): AxumPath<(String, String)>,
+) -> Result<Response, Response> {
+    if state.read_only {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "The PewPew Pilot planner is disabled in read-only mode",
+        ));
+    }
+    let seq = state.get_frame_sequence(&seq_id, &frame_id)?;
+    let models_dir = state.models_dir.clone();
+    let res = tokio::task::spawn_blocking(move || run_plan_json(&seq, &frame_id, &models_dir))
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match res {
+        Ok(json_body) => Ok((
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            json_body.as_str().to_owned(),
+        )
+            .into_response()),
+        Err(err) => Err(api_error(StatusCode::SERVICE_UNAVAILABLE, err)),
+    }
+}
+
+async fn get_trajectory(
+    State(state): State<AppState>,
+    AxumPath(seq_id): AxumPath<String>,
+) -> Result<Json<planner::TrajectoryResponse>, Response> {
+    let seq = state.get_sequence(&seq_id)?;
+    let traj = tokio::task::spawn_blocking(move || trajectory(&seq))
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    traj.map(Json).ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "No LiDAR odometry for this sequence. Run `python3 -m vam.odometry`.",
+        )
+    })
+}
+
+async fn get_planner_status(State(state): State<AppState>) -> Json<planner::PlannerStatus> {
+    let mut status = planner_status(&state.models_dir);
+    if state.read_only {
+        status.available = false;
+        status.detail = Some("Planner disabled in read-only mode".into());
+    }
+    Json(status)
 }
 
 #[derive(Serialize)]
