@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#06090f">
   <title>PewPewPilot · Full Self-Guessing</title>
-  <link rel="stylesheet" href="/viewer.css?v=6">
-  <script type="module" src="/viewer.js?v=6"></script>
+  <link rel="stylesheet" href="/viewer.css?v=9">
+  <script type="module" src="/viewer.js?v=9"></script>
 </head>
 <body>
   <main class="cockpit" id="cockpit-main" data-stage="video" tabindex="-1">
@@ -67,6 +67,37 @@
           <canvas id="minimap" aria-label="Top-down LiDAR radar mini-map"></canvas>
           <span class="minimap-badge">BEV 35M</span>
         </button>
+      </article>
+
+      <article id="pilot-card" class="hud-card hud-pilot" aria-label="PewPew Pilot vision-action planner" hidden>
+        <header class="pilot-head">
+          <span class="pilot-title"><span class="pilot-dot" aria-hidden="true"></span>PEWPEW PILOT</span>
+          <span id="pilot-sample" class="pilot-badge" hidden>UNSEEN DRIVE</span>
+        </header>
+        <div class="pilot-main">
+          <svg id="pilot-wheel" class="pilot-wheel" viewBox="-20 -20 40 40" aria-hidden="true">
+            <circle r="16.5" class="wheel-rim"/>
+            <circle r="4.2" class="wheel-hub"/>
+            <path class="wheel-spoke" d="M-16 1.5 L-4 1 M16 1.5 L4 1 M0 4 L0 16"/>
+            <path class="wheel-mark" d="M0 -18.5 L0 -14"/>
+          </svg>
+          <dl class="pilot-readout">
+            <div><dt>Steer</dt><dd id="pilot-steer">—</dd></div>
+            <div><dt id="pilot-target-label">Target</dt><dd id="pilot-target">—</dd></div>
+          </dl>
+          <span id="pilot-action" class="pilot-action" data-action="none">—</span>
+        </div>
+        <div class="pilot-cmds" role="group" aria-label="Navigation command">
+          <button type="button" data-cmd="route" aria-pressed="true" title="Follow the recorded route's turn-by-turn intent">Route</button>
+          <button type="button" data-cmd="left" aria-pressed="false" title="Command: turn left" aria-label="Turn left">←</button>
+          <button type="button" data-cmd="straight" aria-pressed="false" title="Command: follow lane" aria-label="Follow lane">↑</button>
+          <button type="button" data-cmd="right" aria-pressed="false" title="Command: turn right" aria-label="Turn right">→</button>
+        </div>
+        <div id="pilot-heads" class="pilot-heads" role="group" aria-label="Planner head" hidden>
+          <button type="button" data-head="regression" aria-pressed="true" title="Deterministic regression head">Regression</button>
+          <button type="button" data-head="meanflow" aria-pressed="false" title="One-step MeanFlow generative head: shows 6 sampled plans (M)">MeanFlow</button>
+        </div>
+        <p id="pilot-foot" class="pilot-foot">Waiting for planner…</p>
       </article>
 
       <article id="camera-card" class="hud-card hud-media" aria-label="Picture-in-picture viewport and playback transport">
@@ -166,7 +197,7 @@
       <span class="brand-mark" aria-hidden="true"></span>
       <div class="brand-text">
         <strong>PewPewPilot</strong>
-        <span>Rust · CoreML Cockpit</span>
+        <span>Full Self-Guessing</span>
       </div>
     </div>
 
@@ -189,9 +220,13 @@
         </select>
       </label>
 
-      <button id="fsd-toggle" type="button" class="dock-btn fsd-btn" aria-pressed="true" title="Toggle CoreML 3D Perception (F)">
-        <span class="fsd-dot" aria-hidden="true"></span>
-        FSD AI
+      <button id="ai-toggle" type="button" class="dock-btn ai-btn" aria-pressed="true" title="Toggle PewPew 3D Perception (A)">
+        <span class="ai-dot" aria-hidden="true"></span>
+        PewPew AI
+      </button>
+      <button id="pilot-toggle" type="button" class="dock-btn pilot-btn" aria-pressed="true" title="Toggle PewPew Pilot camera + LiDAR planner (P)">
+        <span class="pilot-dot" aria-hidden="true"></span>
+        Pilot
       </button>
       <button id="settings-trigger" type="button" class="dock-btn" popovertarget="settings-popover">Settings</button>
       <button id="telemetry-trigger" type="button" class="dock-btn" popovertarget="telemetry-popover">Telemetry</button>
@@ -232,9 +267,11 @@
       <div class="guides">
         <label for="grid"><input id="grid" type="checkbox" switch checked><span>Grid &amp; rings</span></label>
         <label for="vehicle"><input id="vehicle" type="checkbox" switch checked><span>Ego car &amp; AR path</span></label>
-        <label for="fsd-road"><input id="fsd-road" type="checkbox" switch checked><span>3D road mesh</span></label>
-        <label for="fsd-depth"><input id="fsd-depth" type="checkbox" switch checked><span>Dense depth fill</span></label>
-        <label for="fsd-objects"><input id="fsd-objects" type="checkbox" switch checked><span>3D objects</span></label>
+        <label for="ai-road"><input id="ai-road" type="checkbox" switch checked><span>3D road mesh</span></label>
+        <label for="ai-depth"><input id="ai-depth" type="checkbox" switch checked><span>Dense depth fill</span></label>
+        <label for="ai-objects"><input id="ai-objects" type="checkbox" switch checked><span>3D objects</span></label>
+        <label for="pilot-gt"><input id="pilot-gt" type="checkbox" switch checked><span>Driver's actual path</span></label>
+        <label for="pilot-alts"><input id="pilot-alts" type="checkbox" switch checked><span>Other command paths</span></label>
         <label for="axes"><input id="axes" type="checkbox" switch><span>Sensor axes</span></label>
       </div>
       <footer class="popover-foot">

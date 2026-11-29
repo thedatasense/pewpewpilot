@@ -47,6 +47,20 @@ struct VisionSessions {
 }
 
 static ENGINE: OnceLock<Result<VisionSessions, String>> = OnceLock::new();
+static ORT_ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+
+/// The process-wide ONNX Runtime environment (ort allows only one per process),
+/// shared by the perception engine and the VAM planner.
+pub(crate) fn ort_env() -> Result<&'static ort::environment::Environment, String> {
+    ORT_ENV
+        .get_or_init(|| {
+            ort::init()
+                .build()
+                .map_err(|e| format!("Failed to init ONNX Runtime environment: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
 
 pub fn device_name(models_dir: &Path) -> &'static str {
     let det_exists = models_dir.join("rtdetr_r50vd.onnx").is_file();
@@ -78,9 +92,7 @@ fn get_or_init_sessions(models_dir: &Path) -> Result<&'static VisionSessions, St
             ));
         }
 
-        let env = ort::init()
-            .build()
-            .map_err(|e| format!("Failed to init ONNX Runtime environment: {e}"))?;
+        let env = ort_env()?;
 
         let cache_root = models_dir.join(".coreml_cache");
         let det_cache = cache_root.join("rtdetr");
@@ -89,9 +101,9 @@ fn get_or_init_sessions(models_dir: &Path) -> Result<&'static VisionSessions, St
         let _ = fs::create_dir_all(&dep_cache);
 
         let (det_session, used_coreml_det) =
-            build_session(&env, &det_path, false, &det_cache)?;
+            build_session(env, &det_path, false, &det_cache)?;
         let (dep_session, used_coreml_dep) =
-            build_session(&env, &dep_path, true, &dep_cache)?;
+            build_session(env, &dep_path, true, &dep_cache)?;
 
         let device = if used_coreml_det || used_coreml_dep {
             "coreml"
@@ -119,7 +131,7 @@ pub fn init_engine_in_background(models_dir: PathBuf) {
     }
 }
 
-fn build_session(
+pub(crate) fn build_session(
     env: &ort::environment::Environment,
     model_path: &Path,
     use_ml_program: bool,
@@ -377,7 +389,7 @@ fn encode_f32_slice_b64(floats: &[f32]) -> String {
     BASE64.encode(&bytes)
 }
 
-fn resize_rgb_to_chw(
+pub(crate) fn resize_rgb_to_chw(
     rgb: &[u8],
     src_w: usize,
     src_h: usize,

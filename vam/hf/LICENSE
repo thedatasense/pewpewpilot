@@ -1,0 +1,15 @@
+PewPew Pilot vision-action planner (planning heads, exported ONNX graphs, and code)
+
+Licensed under the Creative Commons Attribution-NonCommercial 4.0 International
+License (CC BY-NC 4.0): https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+The planning heads were trained on the DurLAR dataset
+(https://huggingface.co/datasets/l1997i/DurLAR), whose terms permit use only for
+non-commercial research and educational purposes. Any use of this model must also
+comply with those terms.
+
+pewpew_vam_backbone.onnx contains the Depth Anything V2 Small image encoder, which
+remains under the Apache License 2.0; see LICENSE-Depth-Anything-V2.
+
+THE MODEL IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. IT IS A RESEARCH DEMO
+AND MUST NOT BE USED TO CONTROL A REAL VEHICLE.

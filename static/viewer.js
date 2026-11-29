@@ -1,7 +1,8 @@
 import {
   palettes, colorAt, preset, viewTransform, screenPoint, resizeCanvas,
   createPointRenderer, cameraProjection, projectWorldPoint, imagePoint,
-} from './point-cloud.js?v=6';
+  densePath, pathNormals,
+} from './point-cloud.js?v=9';
 
 if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
   import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js').catch(() => {});
@@ -58,9 +59,14 @@ const state = {
   prefetch: null, points: emptyPoints, selected: -1, drawing: false, timer: null, warmupTimer: null,
   playing: false, playbackRun: 0, stageMode: 'video', view: preset('chase'),
   transform: null, imageTransform: null, speedUnit: 'kmh',
+  pilotCommand: 'route', pilotHead: 'regression', trajectory: null, planner: null, planError: null,
 };
 const pointCache = new Map();
 const perceptionCache = new Map();
+const planCache = new Map();
+const isOffline = () => !!document.getElementById('sample-data');
+const DEFAULT_PATH = Array.from({ length: 12 }, (_, i) => [2.6 * (i + 1), 0]);
+const ROAD_Z = -1.68;
 let settings;
 
 function syncSliderVars(slider) {
@@ -92,17 +98,21 @@ function setStatus(message) {
 function readSettings() {
   const number = (id) => Number($(id).value);
   const maxIntensity = Math.max(1, state.frame?.p98Intensity || state.frame?.maxIntensity || 1);
-  const fsdAi = $('fsd-toggle')?.getAttribute('aria-pressed') === 'true';
+  const sceneAi = $('ai-toggle')?.getAttribute('aria-pressed') === 'true';
+  const pilot = !isOffline() && $('pilot-toggle')?.getAttribute('aria-pressed') === 'true';
   settings = {
+    pilot,
+    pilotGt: pilot && ($('pilot-gt')?.checked ?? true),
+    pilotAlts: pilot && ($('pilot-alts')?.checked ?? true),
     mode: $('color').value, maxRange: number('range'), minHeight: number('min-height'),
     maxHeight: number('max-height'), minIntensity: (number('intensity') / 100) * maxIntensity,
     maxIntensity, pointSize: number('point-size'),
     stride: number('stride'), opacity: number('opacity') / 100, overlaySize: number('overlay-size'),
     grid: $('grid').checked, vehicle: $('vehicle').checked, axes: $('axes').checked,
-    fsdAi,
-    fsdRoad: fsdAi && ($('fsd-road')?.checked ?? true),
-    fsdDepthFill: fsdAi && ($('fsd-depth')?.checked ?? true),
-    fsdObjects: fsdAi && ($('fsd-objects')?.checked ?? true),
+    sceneAi,
+    aiRoad: sceneAi && ($('ai-road')?.checked ?? true),
+    aiDepthFill: sceneAi && ($('ai-depth')?.checked ?? true),
+    aiObjects: sceneAi && ($('ai-objects')?.checked ?? true),
   };
   for (const [id, unit] of Object.entries(sliders)) {
     const out = document.querySelector(`output[for="${id}"]`);
@@ -142,7 +152,7 @@ const perceptionStyle = (label) => perceptionPalette[label] || defaultPerception
 function updateDetectionPills(perc) {
   const wrap = $('hud-detections');
   if (!wrap) return;
-  const objects = settings?.fsdAi && settings?.fsdObjects ? perc?.objects : null;
+  const objects = settings?.sceneAi && settings?.aiObjects ? perc?.objects : null;
   if (!objects?.length) {
     wrap.hidden = true;
     wrap.replaceChildren();
@@ -172,7 +182,7 @@ function updateRouteSubtitle() {
     return;
   }
   const returnsCount = (state.points.length / 4).toLocaleString();
-  const perc = settings.fsdAi ? state.frame?.perception : null;
+  const perc = settings.sceneAi ? state.frame?.perception : null;
   if (!perc) {
     $('hud-route-sub').textContent = `OS1-128 · ${returnsCount} filtered returns`;
     if (aiChip) aiChip.hidden = true;
@@ -283,12 +293,45 @@ function drawMinimap() {
     }
   }
 
-  // Ego trajectory beam
-  const grad = ctx.createLinearGradient(cx, cy, cx, cy - 28 * pxPerMeter);
-  grad.addColorStop(0, 'rgba(59, 130, 246, 0.58)');
-  grad.addColorStop(1, 'rgba(59, 130, 246, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(cx - 0.62 * pxPerMeter, cy - 28 * pxPerMeter, 1.24 * pxPerMeter, 28 * pxPerMeter);
+  // Ego trajectory: PewPew Pilot plan when available, else a straight beam
+  const geo = planGeometry(state.frame);
+  const toMap = (path) => path.map(([x, y]) => [cx - y * pxPerMeter, cy - x * pxPerMeter]);
+  if (geo) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const alt of geo.alts) {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.34)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      strokePolyline(ctx, toMap(alt));
+    }
+    ctx.setLineDash([]);
+    for (const fan of geo.fan) {
+      ctx.strokeStyle = 'rgba(216, 180, 254, 0.5)';
+      ctx.lineWidth = 1;
+      strokePolyline(ctx, toMap(fan));
+    }
+    ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
+    ctx.lineWidth = Math.max(3, 1.2 * pxPerMeter);
+    strokePolyline(ctx, toMap(geo.path));
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.lineWidth = 1.4;
+    strokePolyline(ctx, toMap(geo.path));
+    if (geo.gt.length) {
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 3]);
+      strokePolyline(ctx, toMap(geo.gt));
+    }
+    ctx.restore();
+  } else {
+    const grad = ctx.createLinearGradient(cx, cy, cx, cy - 28 * pxPerMeter);
+    grad.addColorStop(0, 'rgba(59, 130, 246, 0.58)');
+    grad.addColorStop(1, 'rgba(59, 130, 246, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - 0.62 * pxPerMeter, cy - 28 * pxPerMeter, 1.24 * pxPerMeter, 28 * pxPerMeter);
+  }
 
   const pts = state.points;
   const step = Math.max(1, Math.floor(pts.length / 4 / 3800)) * 4;
@@ -301,7 +344,7 @@ function drawMinimap() {
     ctx.fillRect(mx, my, 1.4, 1.4);
   }
 
-  const objects = settings.fsdAi && settings.fsdObjects ? state.frame?.perception?.objects : null;
+  const objects = settings.sceneAi && settings.aiObjects ? state.frame?.perception?.objects : null;
   if (objects?.length) {
     for (const obj of objects) {
       if (!obj.center) continue;
@@ -417,24 +460,93 @@ function drawCameraDetections(ctx, perception, ox, oy, scale, canvasW, canvasH, 
   ctx.restore();
 }
 
-function drawCameraPathRibbon(ctx, projection, ox, oy, scale) {
+function projectGroundPath(path, projection, ox, oy, scale) {
+  const out = [];
+  for (const [x, y] of path) {
+    if (x < 2.2) continue; // under the hood / behind the camera
+    const p = projectWorldPoint(x, y, ROAD_Z, projection);
+    if (p) out.push([ox + p[0] * scale, oy + p[1] * scale]);
+  }
+  return out;
+}
+
+function strokePolyline(ctx, pts) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+}
+
+function drawCameraPlanExtras(ctx, geo, projection, ox, oy, scale, isMain) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const fan of geo.fan) {
+    ctx.strokeStyle = 'rgba(216, 180, 254, 0.55)';
+    ctx.lineWidth = isMain ? 1.4 : 1;
+    strokePolyline(ctx, projectGroundPath(fan, projection, ox, oy, scale));
+  }
+  ctx.strokeStyle = 'rgba(186, 230, 253, 0.88)';
+  ctx.lineWidth = isMain ? 2.2 : 1.4;
+  strokePolyline(ctx, projectGroundPath(geo.path, projection, ox, oy, scale));
+  for (const alt of geo.alts) {
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.38)';
+    ctx.lineWidth = isMain ? 1.6 : 1.1;
+    ctx.setLineDash([2, 6]);
+    strokePolyline(ctx, projectGroundPath(alt, projection, ox, oy, scale));
+  }
+  if (geo.gt.length) {
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.92)';
+    ctx.lineWidth = isMain ? 2.4 : 1.5;
+    ctx.setLineDash([9, 7]);
+    strokePolyline(ctx, projectGroundPath(geo.gt, projection, ox, oy, scale));
+  }
+  ctx.setLineDash([]);
+  if (isMain) {
+    ctx.font = '650 10px ui-monospace, SFMono-Regular, monospace';
+    ctx.textBaseline = 'middle';
+    for (const { p, label } of geo.marks) {
+      const [s] = projectGroundPath([p], projection, ox, oy, scale);
+      if (!s) continue;
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(s[0], s[1], 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(6, 11, 18, 0.82)';
+      const w = ctx.measureText(label).width + 8;
+      drawRoundedPill(ctx, s[0] + 7, s[1] - 7, w, 14, 4);
+      ctx.fill();
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillText(label, s[0] + 11, s[1]);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCameraPathRibbon(ctx, projection, ox, oy, scale, geo = null, isMain = true) {
+  const path = geo?.path?.length > 1 ? geo.path : DEFAULT_PATH;
+  const normals = pathNormals(path);
   const left = [];
   const right = [];
   const rungs = [];
-  const zGround = -1.68;
-  for (let x = 2.6; x <= 30.0; x += 2.6) {
-    const pL = projectWorldPoint(x, 0.58, zGround, projection);
-    const pR = projectWorldPoint(x, -0.58, zGround, projection);
+  for (let i = 0; i < path.length; i++) {
+    const [x, y] = path[i];
+    if (x < 2.2) continue;
+    const [nx, ny] = normals[i];
+    const pL = projectWorldPoint(x + nx * 0.6, y + ny * 0.6, ROAD_Z, projection);
+    const pR = projectWorldPoint(x - nx * 0.6, y - ny * 0.6, ROAD_Z, projection);
     if (!pL || !pR) continue;
     const sL = [ox + pL[0] * scale, oy + pL[1] * scale];
     const sR = [ox + pR[0] * scale, oy + pR[1] * scale];
     left.push(sL);
     right.push(sR);
-    if (Math.abs(x - 7.8) < 0.5 || Math.abs(x - 15.6) < 0.5 || Math.abs(x - 23.4) < 0.5) {
-      rungs.push([sL, sR]);
-    }
+    if (!geo && [7.8, 15.6, 23.4].some((r) => Math.abs(x - r) < 0.5)) rungs.push([sL, sR]);
   }
-  if (left.length < 2) return;
+  if (left.length < 2) {
+    if (geo) drawCameraPlanExtras(ctx, geo, projection, ox, oy, scale, isMain);
+    return;
+  }
 
   const first = left[0], last = left[left.length - 1];
   const grad = ctx.createLinearGradient(first[0], first[1], last[0], last[1]);
@@ -472,6 +584,7 @@ function drawCameraPathRibbon(ctx, projection, ox, oy, scale) {
   for (let i = 1; i < right.length; i++) ctx.lineTo(right[i][0], right[i][1]);
   ctx.stroke();
   ctx.restore();
+  if (geo) drawCameraPlanExtras(ctx, geo, projection, ox, oy, scale, isMain);
 }
 
 function drawCamera() {
@@ -510,7 +623,7 @@ function drawCamera() {
   if (!canProject) return null;
 
   if (settings.vehicle) {
-    drawCameraPathRibbon(cameraContext, projection, x, y, scale);
+    drawCameraPathRibbon(cameraContext, projection, x, y, scale, planGeometry(frame), isMainVideo);
   }
 
   if (overlay.checked && state.points.length) {
@@ -562,7 +675,7 @@ function drawCamera() {
     cameraContext.globalAlpha = 1;
   }
 
-  if (settings.fsdAi && settings.fsdObjects && frame.modality === 'image_02' && frame.perception?.objects?.length) {
+  if (settings.sceneAi && settings.aiObjects && frame.modality === 'image_02' && frame.perception?.objects?.length) {
     drawCameraDetections(cameraContext, frame.perception, x, y, scale, width, height, isMainVideo);
   }
 
@@ -828,9 +941,16 @@ function updateDriveHud(frame) {
     speedEl.textContent = Math.round(speed);
     unitEl.textContent = state.speedUnit === 'mph' ? 'MPH · LIVE GPS' : 'KM/H · LIVE GPS';
     if (badgeEl) badgeEl.textContent = '128 LASERS';
+  } else if (egoMotion(frame)) {
+    // Recorded DurLAR drives have no GNSS: speed comes from LiDAR scan-matching odometry
+    const { speed } = egoMotion(frame);
+    const kmh = speed * 3.6;
+    speedEl.textContent = Math.round(state.speedUnit === 'mph' ? kmh * 0.621371 : kmh);
+    unitEl.textContent = state.speedUnit === 'mph' ? 'MPH · LIDAR ODOMETRY' : 'KM/H · LIDAR ODOMETRY';
+    if (badgeEl) badgeEl.textContent = 'ICP · OS1-128';
   } else {
     // Smart fallback for recorded LiDAR drives without GPS: highlight nearest 3D object or live beam density
-    const objs = settings?.fsdAi && settings?.fsdObjects ? frame?.perception?.objects : null;
+    const objs = settings?.sceneAi && settings?.aiObjects ? frame?.perception?.objects : null;
     let nearest = null;
     if (objs?.length) {
       for (const obj of objs) {
@@ -867,7 +987,234 @@ function updateDriveHud(frame) {
   const progress = $('frame-progress');
   progress.max = Math.max(1, total);
   progress.value = frame ? frame.index + 1 : 0;
-  $('hud-clock').textContent = frame ? `+${(frame.index * 0.1).toFixed(1)}s · 10 Hz` : '10 Hz';
+  const traj = state.trajectory;
+  const tIdx = frame && traj?.index.get(frame.id);
+  const seconds = Number.isInteger(tIdx) ? traj.times[tIdx] : (frame?.index ?? 0) * 0.1;
+  $('hud-clock').textContent = frame ? `+${seconds.toFixed(1)}s · 10 Hz` : '10 Hz';
+}
+
+// ---------------------------------------------------------------------------
+// PewPew Pilot: camera + LiDAR vision-action planner
+// ---------------------------------------------------------------------------
+
+function egoMotion(frame) {
+  if (frame?.plan?.ego) return { speed: frame.plan.ego.speed_mps, yawRate: frame.plan.ego.yaw_rate };
+  const traj = state.trajectory;
+  let k = frame ? traj?.index.get(frame.id) : undefined;
+  if (!Number.isInteger(k)) return null;
+  const n = traj.poses.length;
+  let j = Math.max(0, k - 3);
+  if (k === j) {
+    j = 0;
+    k = Math.min(1, n - 1);
+    if (k === j) return { speed: 0, yawRate: 0 };
+  }
+  const [xj, yj, aj] = traj.poses[j];
+  const [xk, yk, ak] = traj.poses[k];
+  const dt = Math.max(1e-3, traj.times[k] - traj.times[j]);
+  const dYaw = Math.atan2(Math.sin(ak - aj), Math.cos(ak - aj));
+  return { speed: Math.hypot(xk - xj, yk - yj) / dt, yawRate: dYaw / dt };
+}
+
+function activeBranch(plan) {
+  if (!plan?.plans?.length) return null;
+  const cmd = state.pilotCommand === 'route' ? plan.route_command : state.pilotCommand;
+  return plan.plans.find((p) => p.command === cmd) || plan.plans[0];
+}
+
+const useFlow = (plan) => state.pilotHead === 'meanflow' && !!plan?.plans?.[0]?.flow;
+
+// The plan the HUD drives with: the regression head, or MeanFlow's zero-noise sample.
+function headPlan(plan, branch) {
+  if (!branch) return null;
+  if (useFlow(plan) && branch.flow) return { ...branch.flow, command: branch.command, flow: true };
+  return { waypoints: branch.waypoints, controls: branch.controls, error: branch.error, command: branch.command, flow: false };
+}
+
+function planGeometry(frame) {
+  const plan = settings?.pilot ? frame?.plan : null;
+  const branch = activeBranch(plan);
+  const hp = headPlan(plan, branch);
+  if (!hp) return null;
+  const key = `${branch.command}|${state.pilotHead}|${settings.pilotGt}|${settings.pilotAlts}`;
+  if (frame.planGeo?.key === key) return frame.planGeo;
+  frame.planGeo = {
+    key,
+    path: densePath(hp.waypoints),
+    gt: settings.pilotGt && plan.ground_truth?.length ? densePath(plan.ground_truth) : [],
+    alts: settings.pilotAlts
+      ? plan.plans.filter((p) => p !== branch).map((p) => densePath(headPlan(plan, p).waypoints))
+      : [],
+    fan: hp.flow ? (hp.samples || []).slice(1).map((sp) => densePath(sp)) : [],
+    marks: [1, 3, 5].filter((i) => hp.waypoints[i]).map((i) => ({ p: hp.waypoints[i], label: `${plan.times[i]}s` })),
+  };
+  return frame.planGeo;
+}
+
+function uploadPlanToScene() {
+  renderer.uploadPlan(settings?.vehicle ? planGeometry(state.frame) : null);
+}
+
+function fetchPlan(base) {
+  if (planCache.has(base)) {
+    const hit = planCache.get(base);
+    planCache.delete(base);
+    planCache.set(base, hit);
+    return hit;
+  }
+  const promise = openResource(`${base}/plan`).then(async (response) => {
+    if (!response.ok) {
+      planCache.delete(base);
+      let detail = `Planner unavailable (HTTP ${response.status})`;
+      try { detail = (await response.json()).detail || detail; } catch { /* non-JSON error body */ }
+      state.planError = detail;
+      return null;
+    }
+    state.planError = null;
+    return response.json();
+  }).catch(() => {
+    planCache.delete(base);
+    return null;
+  });
+  planCache.set(base, promise);
+  if (planCache.size > 200) planCache.delete(planCache.keys().next().value);
+  return promise;
+}
+
+function loadPlan(base) {
+  if (!settings?.pilot || state.planner?.available === false) return Promise.resolve(null);
+  return fetchPlan(base);
+}
+
+function prefetchPlans(sequence, frames, fromIndex) {
+  if (!settings?.pilot || state.planner?.available === false) return;
+  for (const i of [fromIndex, fromIndex + 1]) {
+    if (i < 0 || i >= frames.length) continue;
+    fetchPlan(`/api/sequence/${encodeURIComponent(sequence)}/frame/${encodeURIComponent(frames[i])}`);
+  }
+}
+
+async function refreshPlannerStatus() {
+  if (isOffline()) return;
+  try {
+    const response = await openResource('/api/planner/status');
+    state.planner = response.ok ? await response.json() : { available: false, detail: `HTTP ${response.status}` };
+  } catch {
+    state.planner = { available: false, detail: 'Planner status unavailable' };
+  }
+  updatePilotHud(state.frame);
+}
+
+async function loadTrajectory(seqId, signal) {
+  if (isOffline()) return null;
+  try {
+    const response = await openResource(`/api/sequence/${encodeURIComponent(seqId)}/trajectory`, signal);
+    if (!response.ok) return null;
+    const traj = await response.json();
+    traj.index = new Map(traj.frame_ids.map((id, i) => [id, i]));
+    return traj;
+  } catch {
+    return null;
+  }
+}
+
+function updatePilotHud(frame) {
+  const card = $('pilot-card');
+  if (!card) return;
+  card.hidden = isOffline() || !settings?.pilot;
+  if (card.hidden) return;
+  const plan = frame?.plan;
+  const branch = headPlan(plan, activeBranch(plan));
+  const heads = $('pilot-heads');
+  heads.hidden = !plan?.plans?.[0]?.flow;
+  for (const button of heads.querySelectorAll('[data-head]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.head === (useFlow(plan) ? 'meanflow' : 'regression')));
+  }
+  for (const button of card.querySelectorAll('[data-cmd]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.cmd === state.pilotCommand));
+    button.dataset.route = String(!!plan && button.dataset.cmd === plan.route_command);
+  }
+  const badge = $('pilot-sample');
+  badge.hidden = !plan;
+  if (plan) {
+    badge.textContent = plan.out_of_sample ? 'UNSEEN DRIVE' : 'TRAINING DRIVE';
+    badge.dataset.seen = String(!plan.out_of_sample);
+    badge.title = plan.out_of_sample
+      ? 'This drive was held out when training the head that is driving it'
+      : 'This drive was part of the training set';
+  }
+  const wheel = $('pilot-wheel');
+  const action = $('pilot-action');
+  const foot = $('pilot-foot');
+  if (!branch) {
+    wheel.style.transform = '';
+    $('pilot-steer').textContent = '—';
+    $('pilot-target').textContent = '—';
+    action.dataset.action = 'none';
+    action.textContent = 'STANDBY';
+    const detail = state.planner?.available === false ? state.planner.detail : state.planError;
+    foot.textContent = detail
+      ? (/vam\.(train|export)|pewpew_vam\.json/.test(detail) ? 'Planner not trained yet. See README › PewPew Pilot.' : detail)
+      : 'Waiting for planner…';
+    foot.title = detail || '';
+    return;
+  }
+  const c = branch.controls;
+  wheel.style.transform = `rotate(${Math.max(-450, Math.min(450, -c.steer_deg * 9))}deg)`;
+  const side = c.steer_deg > 0.4 ? ' L' : c.steer_deg < -0.4 ? ' R' : '';
+  $('pilot-steer').textContent = `${Math.abs(c.steer_deg).toFixed(1)}°${side}`;
+  const kmh = c.target_speed_mps * 3.6;
+  const mph = state.speedUnit === 'mph';
+  $('pilot-target').textContent = `${Math.round(mph ? kmh * 0.621371 : kmh)}`;
+  $('pilot-target-label').textContent = mph ? 'Target mph' : 'Target km/h';
+  action.dataset.action = c.action;
+  action.textContent = c.action.toUpperCase();
+  const err = branch.error;
+  foot.replaceChildren();
+  if (err) {
+    const b = document.createElement('b');
+    b.textContent = `${err.fde.toFixed(1)} m`;
+    foot.append('Off driver by ', b, ` @${err.horizon_s}s`);
+    if (branch.flow && branch.best_error) {
+      const bb = document.createElement('b');
+      bb.textContent = `${branch.best_error.fde.toFixed(1)} m`;
+      foot.append(` · best of ${branch.samples.length}: `, bb);
+    }
+    foot.append(` · ${plan.inference_ms} ms`);
+  } else {
+    foot.append(`No recorded future here · ${plan.inference_ms} ms`);
+  }
+  foot.title = `${plan.model} · head ${branch.flow ? plan.flow_head : plan.head} · ${plan.device.toUpperCase()}`;
+}
+
+function setPilotHead(head) {
+  state.pilotHead = head;
+  uploadPlanToScene();
+  updatePilotHud(state.frame);
+  draw();
+}
+
+function setPilotCommand(cmd) {
+  state.pilotCommand = cmd;
+  uploadPlanToScene();
+  updatePilotHud(state.frame);
+  draw();
+}
+
+function togglePilot() {
+  const button = $('pilot-toggle');
+  if (!button || isOffline()) return;
+  const enabled = button.getAttribute('aria-pressed') === 'false';
+  button.setAttribute('aria-pressed', String(enabled));
+  readSettings();
+  if (enabled && state.frame && !state.frame.plan) {
+    selectFrame(state.requestedIndex);
+    return;
+  }
+  uploadPlanToScene();
+  updatePilotHud(state.frame);
+  updateDriveHud(state.frame);
+  draw();
 }
 
 async function fetchPerceptionData(base, signal) {
@@ -890,7 +1237,7 @@ async function fetchPerceptionData(base, signal) {
 }
 
 async function loadPerception(base, signal) {
-  if (document.getElementById('sample-data') || !settings?.fsdAi) return null;
+  if (document.getElementById('sample-data') || !settings?.sceneAi) return null;
   if (perceptionCache.has(base)) {
     const cached = perceptionCache.get(base);
     perceptionCache.delete(base);
@@ -912,7 +1259,7 @@ async function loadPerception(base, signal) {
 }
 
 function schedulePrefetch(sequence, frames, nextIndex) {
-  if (document.getElementById('sample-data') || !settings?.fsdAi) return;
+  if (document.getElementById('sample-data') || !settings?.sceneAi) return;
   if (!frames || nextIndex < 0 || nextIndex >= frames.length) return;
   const nextBase = `/api/sequence/${encodeURIComponent(sequence)}/frame/${encodeURIComponent(frames[nextIndex])}`;
   if (perceptionCache.has(nextBase) || state.prefetch?.base === nextBase) return;
@@ -927,7 +1274,7 @@ function schedulePrefetch(sequence, frames, nextIndex) {
 }
 
 function applyPerceptionToScene(frame) {
-  const perc = settings?.fsdAi ? frame?.perception : null;
+  const perc = settings?.sceneAi ? frame?.perception : null;
   if (perc) {
     renderer.uploadPerception(perc.roadMesh, perc.densePoints, perc.objects);
   } else {
@@ -976,6 +1323,8 @@ function replaceFrame(frame) {
   readSettings();
   filterPoints();
   applyPerceptionToScene(frame);
+  uploadPlanToScene();
+  updatePilotHud(frame);
   updateTelemetry(frame?.telemetry);
   updateDriveHud(frame);
   const modality = frame?.modality || $('modality').value;
@@ -1008,11 +1357,12 @@ async function selectFrame(index) {
     state.prefetch = null;
   }
   const reusable = state.frame?.id === id && state.frame.modality === modality && state.frame.image;
-  const [points, image, telemetry, perception] = await Promise.allSettled([
+  const [points, image, telemetry, perception, plan] = await Promise.allSettled([
     loadPoints(base, signal),
     reusable ? Promise.resolve(null) : loadImage(base, modality, signal),
     request(`${base}/telemetry`, signal).then((response) => response.json()),
     loadPerception(base, signal),
+    loadPlan(base),
   ]);
   if (signal.aborted) {
     image.value?.close();
@@ -1025,6 +1375,7 @@ async function selectFrame(index) {
     image: frameImage,
     telemetry: telemetry.value,
     perception: perception.status === 'fulfilled' ? perception.value : null,
+    plan: plan.status === 'fulfilled' ? plan.value : null,
     projection: cameraProjection(calibration, modality, frameImage),
   });
   const failures = [
@@ -1035,6 +1386,7 @@ async function selectFrame(index) {
   if (failures.length) setStatus(`Couldn’t load ${failures.join(', ')} for frame ${id}.`);
   updateControls();
   schedulePrefetch(sequence, frames, index + 1);
+  prefetchPlans(sequence, frames, index + 1);
   return true;
 }
 
@@ -1060,6 +1412,9 @@ async function selectSequence(id) {
   state.requestedIndex = 0;
   pointCache.clear();
   perceptionCache.clear();
+  planCache.clear();
+  state.trajectory = null;
+  state.planError = null;
   replaceFrame(null);
   updateControls();
   $('cloud-empty').textContent = 'Waking up the roof lasers…';
@@ -1079,6 +1434,8 @@ async function selectSequence(id) {
     syncSliderVars($('timeline'));
     updateControls();
     refreshPerceptionStatus(id);
+    state.trajectory = await loadTrajectory(id, controller.signal);
+    if (controller.signal.aborted) return;
     if (info.frames.length) await selectFrame(0);
     else setStatus('This route has no frames.');
   } catch (error) {
@@ -1160,8 +1517,8 @@ function togglePlay() {
   schedule(100 / Number($('speed').value), ++state.playbackRun);
 }
 
-function toggleFsdAi() {
-  const button = $('fsd-toggle');
+function toggleSceneAi() {
+  const button = $('ai-toggle');
   if (!button) return;
   const enabled = button.getAttribute('aria-pressed') === 'false';
   button.setAttribute('aria-pressed', String(enabled));
@@ -1214,6 +1571,7 @@ for (const button of document.querySelectorAll('[data-view]')) {
 $('speed-toggle')?.addEventListener('click', () => {
   state.speedUnit = state.speedUnit === 'kmh' ? 'mph' : 'kmh';
   updateDriveHud(state.frame);
+  updatePilotHud(state.frame);
 });
 $('reset-view').addEventListener('click', () => {
   if (state.stageMode === 'video') {
@@ -1253,7 +1611,14 @@ $('loop').addEventListener('click', () => {
   const button = $('loop');
   button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') === 'false'));
 });
-$('fsd-toggle')?.addEventListener('click', toggleFsdAi);
+$('ai-toggle')?.addEventListener('click', toggleSceneAi);
+$('pilot-toggle')?.addEventListener('click', togglePilot);
+for (const button of document.querySelectorAll('[data-cmd]')) {
+  button.addEventListener('click', () => setPilotCommand(button.dataset.cmd));
+}
+for (const button of document.querySelectorAll('[data-head]')) {
+  button.addEventListener('click', () => setPilotHead(button.dataset.head));
+}
 $('warmup-btn')?.addEventListener('click', async () => {
   if (!state.info || document.getElementById('sample-data')) return;
   const seqId = state.info.id;
@@ -1297,12 +1662,13 @@ $('warmup-btn')?.addEventListener('click', async () => {
 $('settings-popover')?.addEventListener('toggle', (event) => {
   if (event.newState === 'open' && state.info?.id) refreshPerceptionStatus(state.info.id);
 });
-for (const id of ['range', 'min-height', 'max-height', 'intensity', 'stride', 'color', 'point-size', 'opacity', 'overlay-size', 'grid', 'vehicle', 'axes', 'fsd-road', 'fsd-depth', 'fsd-objects']) {
+for (const id of ['range', 'min-height', 'max-height', 'intensity', 'stride', 'color', 'point-size', 'opacity', 'overlay-size', 'grid', 'vehicle', 'axes', 'ai-road', 'ai-depth', 'ai-objects', 'pilot-gt', 'pilot-alts']) {
   $(id)?.addEventListener('input', () => {
     readSettings();
+    if (['vehicle', 'pilot-gt', 'pilot-alts'].includes(id)) uploadPlanToScene();
     if (['range', 'min-height', 'max-height', 'intensity', 'stride'].includes(id) && state.frame) filterPoints();
-    if (['fsd-objects'].includes(id)) {
-      updateDetectionPills(settings.fsdAi ? state.frame?.perception : null);
+    if (['ai-objects'].includes(id)) {
+      updateDetectionPills(settings.sceneAi ? state.frame?.perception : null);
       updateDriveHud(state.frame);
     }
     draw();
@@ -1310,18 +1676,22 @@ for (const id of ['range', 'min-height', 'max-height', 'intensity', 'stride', 'c
 }
 $('reset-settings').addEventListener('click', () => {
   for (const id of Object.keys(sliders)) $(id).value = $(id).defaultValue;
-  for (const id of ['grid', 'vehicle', 'axes', 'fsd-road', 'fsd-depth', 'fsd-objects']) {
+  for (const id of ['grid', 'vehicle', 'axes', 'ai-road', 'ai-depth', 'ai-objects', 'pilot-gt', 'pilot-alts']) {
     if ($(id)) $(id).checked = $(id).defaultChecked;
   }
-  $('fsd-toggle')?.setAttribute('aria-pressed', 'true');
+  $('ai-toggle')?.setAttribute('aria-pressed', 'true');
+  $('pilot-toggle')?.setAttribute('aria-pressed', 'true');
+  state.pilotCommand = 'route';
   $('stride').selectedIndex = 0;
   $('color').selectedIndex = 0;
   readSettings();
-  if (state.frame && !state.frame.perception && !document.getElementById('sample-data')) {
+  if (state.frame && (!state.frame.perception || !state.frame.plan) && !isOffline()) {
     selectFrame(state.requestedIndex);
     return;
   }
   applyPerceptionToScene(state.frame);
+  uploadPlanToScene();
+  updatePilotHud(state.frame);
   filterPoints();
   updateDriveHud(state.frame);
   draw();
@@ -1337,8 +1707,12 @@ window.addEventListener('keydown', (event) => {
   } else if (event.key >= '1' && event.key <= '5') {
     const map = ['video', 'chase', 'top', 'ego', 'front'];
     setView(map[Number(event.key) - 1], true);
-  } else if (event.key === 'f' || event.key === 'F') {
-    toggleFsdAi();
+  } else if (event.key === 'a' || event.key === 'A') {
+    toggleSceneAi();
+  } else if (event.key === 'p' || event.key === 'P') {
+    togglePilot();
+  } else if ((event.key === 'm' || event.key === 'M') && !$('pilot-heads').hidden) {
+    setPilotHead(state.pilotHead === 'meanflow' ? 'regression' : 'meanflow');
   }
 });
 const resize = new ResizeObserver(draw);
@@ -1353,4 +1727,6 @@ syncAllSliders();
 updatePipBadge();
 renderer.upload(emptyPoints);
 renderer.uploadPerception(emptyFloats, emptyFloats, []);
-loadSequences();
+renderer.uploadPlan(null);
+if (isOffline()) $('pilot-toggle')?.setAttribute('hidden', '');
+refreshPlannerStatus().finally(loadSequences);
